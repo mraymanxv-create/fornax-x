@@ -1,0 +1,42 @@
+name: Build FORNAX
+on:
+  push:
+    paths: ['.github/workflows/build.yml', 'src/**', 'res/**', 'AndroidManifest.xml', 'gen_icon.py']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SDK="$ANDROID_HOME"
+          BT="$SDK/build-tools/$(ls "$SDK/build-tools" | sort -V | tail -1)"
+          JAR="$SDK/platforms/$(ls "$SDK/platforms" | grep -E '^android-[0-9]+$' | sort -V | tail -1)/android.jar"
+          mkdir -p classes dex assets
+          python3 gen_icon.py
+          "$BT/aapt2" compile --dir res -o res.zip
+          "$BT/aapt2" link -o base.apk -I "$JAR" --manifest AndroidManifest.xml -A assets --min-sdk-version 30 --target-sdk-version 35 --version-code "$GITHUB_RUN_NUMBER" --version-name "1.$GITHUB_RUN_NUMBER" res.zip
+          javac -encoding utf-8 -source 11 -target 11 -classpath "$JAR" -d classes $(find src -name '*.java')
+          "$BT/d8" --min-api 30 --lib "$JAR" --output dex $(find classes -name '*.class')
+          (cd dex && zip -q ../base.apk classes.dex)
+          "$BT/zipalign" -f 4 base.apk aligned.apk
+          if [ ! -f fornax.keystore ]; then
+            keytool -genkeypair -keystore fornax.keystore -storepass fornax123 -keypass fornax123 -alias fornax -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=FORNAX,O=Ayman"
+            git config user.name fornax-bot
+            git config user.email fornax-bot@users.noreply.github.com
+            git add fornax.keystore
+            git commit -m "Add signing key"
+            git push
+          fi
+          "$BT/apksigner" sign --ks fornax.keystore --ks-pass pass:fornax123 --out FORNAX.apk aligned.apk
+          gh release create "v$GITHUB_RUN_NUMBER" FORNAX.apk --title "FORNAX v$GITHUB_RUN_NUMBER" --notes "FORNAX v$GITHUB_RUN_NUMBER"
